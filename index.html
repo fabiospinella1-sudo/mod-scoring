@@ -259,7 +259,7 @@ body.kiosk .bar{display:none}
    Hit factor = (possible points − deductions) ÷ total time of all strings
    ===================================================================== */
 
-const VERSION = '1.8.1';
+const VERSION = '1.9.0';
 const LS = 'modScore.v1';
 const CWC = 'CWC Safety Team Qualifications';
 const BRG = 'BRG Standards';
@@ -384,6 +384,7 @@ const allPending = () => S.sessions.reduce((t, s) => t + pendingIn(s).length, 0)
 let lastStop = null;
 function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
 function parts() { return location.hash.replace(/^#\/?/, '').split('/').filter(Boolean); }
+window.addEventListener('online', () => { if (Object.keys(S.courseEdits || {}).length) pushCourseEdits(true).then(render); });
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
 const sessById = id => S.sessions.find(s => s.id === id);
 
@@ -473,6 +474,7 @@ function bar(title, sub, back, right) {
 /* ------------------------------------------------------------------ home */
 function vHome() {
   const pend = allPending();
+  const edits = Object.keys(S.courseEdits || {}).length;
   const roster = S.roster.length;
   const sessions = upcomingSessions();
   const pastN = S.sessions.filter(isPast).length;
@@ -483,8 +485,8 @@ function vHome() {
       <button class="btn sm blue" style="width:100%" data-act="loadRoster">Load</button>
       <div class="small dim" style="margin-top:6px">Updated ${ago(S.rosterAt)}</div></div>
     <div class="card"><div class="k">Waiting to sync</div><div class="v num">${pend}</div>
-      <button class="btn sm ${pend ? 'primary' : ''}" style="width:100%" data-act="sync" ${pend ? '' : 'disabled'}>Sync</button>
-      <div class="small dim" style="margin-top:6px">${S.settings.sendEmail ? 'Emails results' : 'Email is off'}</div></div>
+      <button class="btn sm ${pend || edits ? 'primary' : ''}" style="width:100%" data-act="sync" ${pend || edits ? '' : 'disabled'}>Sync</button>
+      <div class="small dim" style="margin-top:6px">${edits ? plural(edits, 'course change') + ' to send' : S.settings.sendEmail ? 'Emails results' : 'Email is off'}</div></div>
   </div>
   <div style="margin-top:16px"><button class="btn primary" data-act="newSession">+ New qualification</button></div>
   <div class="sect">Upcoming</div>
@@ -906,7 +908,46 @@ function viewCourse(i) {
   openModal(`<h2>${esc(c.name)}</h2><div class="small muted">${c.src === 'sheet' ? 'From your Google Sheet' : 'Built in'} · pass ≥ ${c.passHF}</div>
     <div class="small muted" style="margin-top:6px">A ${c.a} · C −${k.c} · D −${k.d} · Miss −${k.m} · No-shoot −${k.ns} · Procedural −${k.proc}</div>
     ${groups.map((g, gi) => `<div class="stopHead"><b>Stop ${gi + 1}</b><span class="small dim">${roundsIn(c, g) * c.a} pts</span></div><div class="list">${g.map(j => `<div class="str"><div class="n">${j + 1}</div><div class="d">${esc(c.strings[j].desc)}<small>${esc(c.strings[j].dist)} yd · ${plural(Number(c.strings[j].rounds), 'round')}</small></div></div>`).join('')}</div>`).join('')}
-    <div style="margin-top:14px"><button class="btn" data-act="dupCourse" data-i="${i}">Copy as a quick course</button></div>`);
+    ${pendingEdit(c.name) ? `<div class="small" style="margin-top:10px;color:#b45309">Changed on this tablet — goes to your Sheet next time you have signal.</div>` : ''}
+    <div style="margin-top:14px"><button class="btn primary" data-act="editScoring" data-i="${i}">Edit passing score &amp; points</button></div>
+    <div style="margin-top:10px"><button class="btn" data-act="dupCourse" data-i="${i}">Copy as a quick course</button></div>`);
+}
+/* Edit the passing hit factor and point values of a Sheet course from the tablet.
+   The change applies here right away and is sent to the Courses tab of the Sheet
+   (now, or the next time there is signal), so a later Load doesn't undo it. */
+const SCORING_KEYS = ['passHF', 'a', 'c', 'd', 'm', 'missPen', 'nsPen', 'procPen'];
+const pendingEdit = name => (S.courseEdits || {})[name];
+function scoringModal(i) {
+  const c = S.courses[i];
+  const num = (k, label) => `<label class="f"><span>${label}</span><input class="in-t num" inputmode="decimal" data-sc="${k}" value="${esc(c[k])}"></label>`;
+  openModal(`<h2>${esc(c.name)}</h2><div class="small muted">Applies to new qualifications. To change one you've already started, use ⋯ → Edit course for this qualification.</div>
+    <div class="two" style="margin-top:12px">${num('passHF', 'Passing hit factor')}${num('a', 'Alpha points')}</div>
+    <div class="two">${num('c', 'Charlie points')}${num('d', 'Delta points')}</div>
+    <div class="two">${num('m', 'Miss points')}${num('missPen', 'Extra miss penalty')}</div>
+    <div class="two">${num('nsPen', 'No-shoot penalty')}${num('procPen', 'Procedural penalty')}</div>
+    <div style="margin-top:16px"><button class="btn primary" data-act="saveScoring" data-i="${i}">Save</button></div>
+    <div style="margin-top:10px"><button class="btn" data-act="viewCourse" data-i="${i}">Cancel</button></div>`);
+}
+async function pushCourseEdits(quiet) {
+  const edits = S.courseEdits || {}, names = Object.keys(edits);
+  if (!names.length) return true;
+  const url = S.settings.scriptUrl;
+  if (!url || !navigator.onLine) return false;
+  const sent = clone(edits);
+  try {
+    const res = await fetch(url, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ results: [], courseUpdates: names.map(n => Object.assign({ name: n }, sent[n])) }) });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || 'failed');
+    if (data.coursesUpdated == null) throw new Error('Sheet script needs updating');
+    names.forEach(n => { if (JSON.stringify(S.courseEdits[n]) === JSON.stringify(sent[n])) delete S.courseEdits[n]; });
+    save();
+    if (!quiet) toast('Saved to your Sheet');
+    return true;
+  } catch (e) {
+    if (!quiet) toast('Saved on this tablet. It will go to your Sheet when it can reach it.');
+    return false;
+  }
 }
 
 /* --- QR */
@@ -937,6 +978,7 @@ async function loadRoster(quiet) {
   if (!url) { if (!quiet) toast('Add your Script URL in Settings first'); return false; }
   if (!navigator.onLine) { if (!quiet) toast('No signal — using the last list you loaded'); return false; }
   try {
+    await pushCourseEdits(true);
     const res = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now());
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Bad response');
@@ -945,7 +987,7 @@ async function loadRoster(quiet) {
     if (data.formUrls) S.formUrls = data.formUrls;
     if (data.courses && data.courses.length) {
       const local = S.courses.filter(c => c.src === 'local' && !data.courses.some(x => x.name === c.name));
-      S.courses = data.courses.map(c => Object.assign(c, { src: 'sheet' })).concat(local);
+      S.courses = data.courses.map(c => Object.assign(c, pendingEdit(c.name) || {}, { src: 'sheet' })).concat(local);
     }
     save();
     const placed = autoPlace();
@@ -970,7 +1012,9 @@ async function sync() {
       points: r.points, possible: r.possible, hf: r.hf, passHF: sess.course.passHF, pass: r.pass,
       strings: sess.course.strings.map(s => ({ desc: s.desc, dist: s.dist, rounds: s.rounds })) } });
   }));
-  if (!batch.length) { toast('Nothing new to sync'); return; }
+  const hadEdits = Object.keys(S.courseEdits || {}).length;
+  if (hadEdits) await pushCourseEdits(true);
+  if (!batch.length) { toast(hadEdits ? (Object.keys(S.courseEdits || {}).length ? 'Course changes could not reach your Sheet yet' : 'Course changes saved to your Sheet') : 'Nothing new to sync'); render(); return; }
   toast('Syncing…');
   try {
     const res = await fetch(url, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -1222,6 +1266,23 @@ document.addEventListener('click', async e => {
       S.settings.scriptUrl = v; save(); if (v) { await loadRoster(); } render(); break;
     }
     case 'viewCourse': viewCourse(+b.dataset.i); break;
+    case 'editScoring': scoringModal(+b.dataset.i); break;
+    case 'saveScoring': {
+      const i = +b.dataset.i, c = S.courses[i], vals = {};
+      let bad = false;
+      $$('[data-sc]').forEach(el => { const v = el.value.trim(); if (v === '' || isNaN(Number(v))) bad = true; vals[el.dataset.sc] = Number(v); });
+      if (bad) { toast('Every box needs a number'); break; }
+      if (!(vals.passHF > 0)) { toast('Passing hit factor must be more than 0'); break; }
+      if (!(vals.a > 0)) { toast('Alpha points must be more than 0'); break; }
+      Object.assign(c, vals);
+      if (c.src === 'local') { save(); viewCourse(i); toast('Course saved'); break; }
+      S.courseEdits = S.courseEdits || {};
+      S.courseEdits[c.name] = vals;
+      save(); viewCourse(i); render();
+      if (S.settings.scriptUrl && navigator.onLine) await pushCourseEdits(false);
+      else toast('Saved on this tablet. It goes to your Sheet next time you have signal.');
+      viewCourse(i); break;
+    }
     case 'dupCourse': { const c = clone(S.courses[+b.dataset.i]); c.name += ' (copy)'; c.src = 'local'; courseEditor(c, 'library'); break; }
     case 'newCourse': courseEditor(Object.assign({ name: 'New course', passHF: 4, src: 'local' }, VALUES, { strings: [{ desc: '', dist: '', rounds: 1, stop: true }] }), 'library'); break;
     case 'edAdd': readEditor(); ed.c.strings.push({ desc: '', dist: '', rounds: 1, stop: false }); drawEditor(); break;
