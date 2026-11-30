@@ -259,7 +259,7 @@ body.kiosk .bar{display:none}
    Hit factor = (possible points − deductions) ÷ total time of all strings
    ===================================================================== */
 
-const VERSION = '1.9.0';
+const VERSION = '1.10.0';
 const LS = 'modScore.v1';
 const CWC = 'CWC Safety Team Qualifications';
 const BRG = 'BRG Standards';
@@ -387,6 +387,15 @@ function parts() { return location.hash.replace(/^#\/?/, '').split('/').filter(B
 window.addEventListener('online', () => { if (Object.keys(S.courseEdits || {}).length) pushCourseEdits(true).then(render); });
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
 const sessById = id => S.sessions.find(s => s.id === id);
+// Same course, same date: which run is this for this shooter? 1 + earlier runs they were in that day.
+const ordinal = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+const sameDayRuns = sess => S.sessions.filter(s => s.course.name === sess.course.name && s.date === sess.date).sort(byWhen);
+function runOf(sess, sh) {
+  const nm = sh.name.toLowerCase();
+  return 1 + sameDayRuns(sess).filter(s => byWhen(s, sess) < 0 && s.shooters.some(x => x.name.toLowerCase() === nm)).length;
+}
+const sessRun = sess => { const all = sameDayRuns(sess); return all.length > 1 ? all.indexOf(sess) + 1 : 0; };
+const runTag = sess => { const n = sessRun(sess); return n ? ordinal(n) + ' run' : ''; };
 
 /* --------------------------------------------- upcoming, archive, auto-placing
    A qualification dated today or later is "upcoming"; earlier ones live in the Archive.
@@ -503,7 +512,7 @@ function vHome() {
 function sessLi(s) {
   const res = s.shooters.map(sh => calc(s.course, sh));
   const done = res.filter(r => r.complete).length, passed = res.filter(r => r.pass).length;
-  return `<button class="li" data-act="nav" data-to="#/s/${s.id}"><div class="main"><b>${esc(s.course.name)}</b>
+  return `<button class="li" data-act="nav" data-to="#/s/${s.id}"><div class="main"><b>${esc(s.course.name)}${runTag(s) ? ` <span class="pill wait">${runTag(s)}</span>` : ''}</b>
     <small>${prettyDate(s.date)} · ${plural(s.shooters.length, 'shooter')} · ${done} scored · ${passed} passed</small></div><span class="chev">›</span></button>`;
 }
 
@@ -599,7 +608,7 @@ function vSession(sess, tab) {
     const pend = pendingIn(sess).length;
     if (pend) body += `<div style="margin-top:10px"><button class="btn primary" data-act="sync">Sync ${plural(pend, 'result')}</button></div>`;
   }
-  return { bar: bar(c.name, prettyDate(sess.date), isPast(sess) ? '#/archive/q' : '#/', timerChip() + `<button class="iconbtn" data-act="sessMenu" data-s="${sess.id}" aria-label="More">${ICON.dots}</button>`), body, after: tab === 'line' ? () => lineAfter(sess) : null };
+  return { bar: bar(c.name, prettyDate(sess.date) + (runTag(sess) ? ' · ' + runTag(sess) : ''), isPast(sess) ? '#/archive/q' : '#/', timerChip() + `<button class="iconbtn" data-act="sessMenu" data-s="${sess.id}" aria-label="More">${ICON.dots}</button>`), body, after: tab === 'line' ? () => lineAfter(sess) : null };
 }
 function shooterRow(sess, sh, r, movable) {
   const status = r.complete ? `<div class="hf num">${fmtHF(r.hf)}</div><span class="pill ${r.pass ? 'pass' : 'fail'}">${r.pass ? 'PASS' : 'BELOW'}</span>`
@@ -862,6 +871,7 @@ function editShooterModal(sess, sh) {
 /* --- session menu */
 function sessMenu(sess) {
   openModal(`<h2>${esc(sess.course.name)}</h2><div class="small muted">${prettyDate(sess.date)}</div><div class="menu">
+    <button class="btn" data-act="runAgain" data-s="${sess.id}">Run again with the same shooters</button>
     <button class="btn" data-act="editSessCourse" data-s="${sess.id}">Edit course for this qualification</button>
     <button class="btn" data-act="nav" data-to="#/s/${sess.id}/signin">Sign-in screen (hand to shooters)</button>
     <button class="btn" data-act="exportSess" data-s="${sess.id}">Export CSV</button>
@@ -1007,7 +1017,7 @@ async function sync() {
   S.sessions.forEach(sess => pendingIn(sess).forEach(sh => {
     const r = calc(sess.course, sh);
     batch.push({ sess, sh, sig: sig(sess, sh), payload: {
-      id: sh.id, date: prettyDate(sess.date), course: sess.course.name, name: sh.name, email: sh.email,
+      id: sh.id, date: prettyDate(sess.date), course: sess.course.name, run: runOf(sess, sh), name: sh.name, email: sh.email,
       times: sh.times, totalTime: r.totalTime, c: r.c, d: r.d, m: r.m, ns: r.ns, proc: r.proc,
       points: r.points, possible: r.possible, hf: r.hf, passHF: sess.course.passHF, pass: r.pass,
       strings: sess.course.strings.map(s => ({ desc: s.desc, dist: s.dist, rounds: s.rounds })) } });
@@ -1256,6 +1266,15 @@ document.addEventListener('click', async e => {
     case 'lineStr': lineStr[sess.id] = +b.dataset.i; render(); window.scrollTo(0, 0); break;
 
     case 'sessMenu': sessMenu(sess); break;
+    case 'runAgain': {
+      if (!sess.shooters.length) { toast('No shooters to copy'); break; }
+      if (!confirm(`Start another run of ${sess.course.name} today with the same ${plural(sess.shooters.length, 'shooter')}? Nobody signs in again, and their emails will say which run it was.`)) break;
+      const s = { id: uid(), created: new Date().toISOString(), date: today(), course: clone(sess.course), shooters: [] };
+      addShooters(s, sess.shooters.map(x => ({ name: x.name, email: x.email })));
+      S.sessions.push(s); save(); closeModal(); go('#/s/' + s.id);
+      toast(`${runTag(s) || 'New run'} started with ${plural(s.shooters.length, 'shooter')}`);
+      break;
+    }
     case 'exportSess': exportCSV([sess], `${sess.course.name} ${sess.date}.csv`); closeModal(); break;
     case 'delSess': if (confirm('Delete this qualification and every score in it? This cannot be undone.')) { S.sessions.splice(S.sessions.indexOf(sess), 1); save(); closeModal(); go('#/'); } break;
     case 'editSessCourse': courseEditor(sess.course, 'session'); ed.sid = sess.id; break;
