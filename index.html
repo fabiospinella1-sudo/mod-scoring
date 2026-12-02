@@ -63,6 +63,7 @@ button{cursor:pointer;border:0;background:none}
 .pill.pass{background:var(--blue2);color:#06122e}
 .pill.fail{background:var(--red);color:#fff}
 .pill.wait{background:rgba(255,255,255,.08);color:var(--muted)}
+.mail{font-weight:700}.mail.ok{color:#5fd38d}.mail.bad{color:#ff6b6b}
 .pill.warn{background:rgba(242,184,75,.16);color:var(--warn)}
 .empty{text-align:center;color:var(--muted);padding:28px 10px}
 
@@ -259,7 +260,7 @@ body.kiosk .bar{display:none}
    Hit factor = (possible points − deductions) ÷ total time of all strings
    ===================================================================== */
 
-const VERSION = '1.10.0';
+const VERSION = '1.11.0';
 const LS = 'modScore.v1';
 const CWC = 'CWC Safety Team Qualifications';
 const BRG = 'BRG Standards';
@@ -378,6 +379,20 @@ function calc(course, sh) {
 }
 const sig = (sess, sh) => JSON.stringify([sh.name, sh.email, sh.times, sh.stops, sess.course.name, sess.course.passHF, sess.date]);
 const pendingIn = sess => sess.shooters.filter(sh => calc(sess.course, sh).complete && sh.synced !== sig(sess, sh));
+/* Email status for a shooter whose current score is synced. sh.mail = { s: 'sent'|'failed'|'noemail'|'off', at, err } */
+function mailState(sess, sh) {
+  if (!(calc(sess.course, sh).complete && sh.synced === sig(sess, sh))) return null;
+  return (sh.mail && sh.mail.sig === sh.synced) ? sh.mail.s : 'unknown';
+}
+function mailTag(sess, sh) {
+  const st = mailState(sess, sh);
+  if (!st) return '';
+  if (st === 'sent') return ' · <span class="mail ok">✉ emailed</span>';
+  if (st === 'failed') return ' · <span class="mail bad">✉ email failed</span>';
+  if (st === 'noemail') return ' · <span class="mail bad">no email address</span>';
+  if (st === 'off') return ' · synced (email off)';
+  return ' · synced';
+}
 const allPending = () => S.sessions.reduce((t, s) => t + pendingIn(s).length, 0);
 
 /* ---------------------------------------------------------------- router */
@@ -576,7 +591,11 @@ function vSession(sess, tab) {
     <button class="${tab === 'line' ? 'on' : ''}" data-act="nav" data-to="#/s/${sess.id}/line">Run the line</button>
     <button class="${tab === 'board' ? 'on' : ''}" data-act="nav" data-to="#/s/${sess.id}/board">Leaderboard</button></div>`;
   const info = `<div class="small muted" style="margin-top:12px">${plural(c.strings.length, 'string')} · ${pts} points · ${plural(stopsOf(c).length, 'scoring stop')} · Pass ≥ <b class="num">${c.passHF}</b></div>`;
-  let body = info + tabs;
+  const sentN = sess.shooters.filter(sh => mailState(sess, sh) === 'sent').length;
+  const badN = sess.shooters.filter(sh => ['failed', 'noemail'].includes(mailState(sess, sh))).length;
+  const syncedN = sess.shooters.filter(sh => mailState(sess, sh)).length;
+  const mailLine = syncedN ? `<div class="small" style="margin-top:6px"><span class="mail ok">✉ ${sentN} of ${plural(sess.shooters.length, 'shooter')} emailed</span>${badN ? ` · <span class="mail bad">${badN} not sent</span>` : ''}</div>` : '';
+  let body = info + mailLine + tabs;
 
   if (tab === 'line') body += lineView(sess);
   else if (tab === 'board') {
@@ -613,9 +632,8 @@ function vSession(sess, tab) {
 function shooterRow(sess, sh, r, movable) {
   const status = r.complete ? `<div class="hf num">${fmtHF(r.hf)}</div><span class="pill ${r.pass ? 'pass' : 'fail'}">${r.pass ? 'PASS' : 'BELOW'}</span>`
     : `<span class="pill wait num">${r.timed}/${sh.times.length} times</span><div class="small dim" style="margin-top:4px">${r.scored}/${r.stops} scored</div>`;
-  const synced = r.complete && sh.synced === sig(sess, sh);
   const row = `<button class="li" data-act="nav" data-to="#/s/${sess.id}/p/${sh.id}"><div class="av">${esc(initials(sh.name))}</div>
-    <div class="main"><b>${isLocked(sess, sh) ? '<span class="lk">🔒</span>' : ''}${esc(sh.name)}</b><small>${esc(sh.email || 'No email')}${synced ? ' · synced' : ''}</small></div>
+    <div class="main"><b>${isLocked(sess, sh) ? '<span class="lk">🔒</span>' : ''}${esc(sh.name)}</b><small>${esc(sh.email || 'No email')}${mailTag(sess, sh)}</small></div>
     <div class="side">${status}</div></button>`;
   if (!movable) return row;
   const mv = moveSelect(sess, sh);
@@ -993,6 +1011,10 @@ async function loadRoster(quiet) {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Bad response');
     S.roster = data.roster || [];
+    if (data.emailed) S.sessions.forEach(sess => sess.shooters.forEach(sh => {
+      const e = data.emailed[sh.id];
+      if (e && sh.synced === sig(sess, sh) && Number(e.hf).toFixed(4) === Number(calc(sess.course, sh).hf).toFixed(4)) sh.mail = { s: 'sent', at: e.at, sig: sh.synced };
+    }));
     S.rosterAt = Date.now();
     if (data.formUrls) S.formUrls = data.formUrls;
     if (data.courses && data.courses.length) {
@@ -1031,7 +1053,11 @@ async function sync() {
       body: JSON.stringify({ results: batch.map(b => b.payload), sendEmail: !!S.settings.sendEmail, appUrl: location.href.split('#')[0] }) });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Sync failed');
-    batch.forEach(b => b.sh.synced = b.sig);
+    batch.forEach(b => {
+      b.sh.synced = b.sig;
+      const st = data.emailStatus && data.emailStatus[b.sh.id];
+      if (st) b.sh.mail = { s: st.s, at: st.at || Date.now(), err: st.err || '', sig: b.sig };
+    });
     save(); render();
     toast(`Synced ${plural(data.saved, 'result')}` + (S.settings.sendEmail ? ` · ${data.emailed} emailed` : '') + (data.emailErrors && data.emailErrors.length ? ' · some emails failed' : ''));
   } catch (e) {
