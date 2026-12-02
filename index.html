@@ -260,7 +260,7 @@ body.kiosk .bar{display:none}
    Hit factor = (possible points − deductions) ÷ total time of all strings
    ===================================================================== */
 
-const VERSION = '1.11.0';
+const VERSION = '1.11.1';
 const LS = 'modScore.v1';
 const CWC = 'CWC Safety Team Qualifications';
 const BRG = 'BRG Standards';
@@ -594,7 +594,8 @@ function vSession(sess, tab) {
   const sentN = sess.shooters.filter(sh => mailState(sess, sh) === 'sent').length;
   const badN = sess.shooters.filter(sh => ['failed', 'noemail'].includes(mailState(sess, sh))).length;
   const syncedN = sess.shooters.filter(sh => mailState(sess, sh)).length;
-  const mailLine = syncedN ? `<div class="small" style="margin-top:6px"><span class="mail ok">✉ ${sentN} of ${plural(sess.shooters.length, 'shooter')} emailed</span>${badN ? ` · <span class="mail bad">${badN} not sent</span>` : ''}</div>` : '';
+  const unkN = sess.shooters.filter(sh => ['unknown', 'off'].includes(mailState(sess, sh))).length;
+  const mailLine = !syncedN ? '' : `<div class="small" style="margin-top:6px">${sentN ? `<span class="mail ok">✉ ${sentN} of ${plural(sess.shooters.length, 'shooter')} emailed</span>` : ''}${badN ? `${sentN ? ' · ' : ''}<span class="mail bad">${badN} not sent</span>` : ''}${unkN ? `${sentN || badN ? ' · ' : ''}<span class="muted">${unkN} not checked yet — tap <b>Refresh</b> or <b>Load</b> with signal</span>` : ''}</div>`;
   let body = info + mailLine + tabs;
 
   if (tab === 'line') body += lineView(sess);
