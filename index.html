@@ -260,7 +260,7 @@ body.kiosk .bar{display:none}
    Hit factor = (possible points − deductions) ÷ total time of all strings
    ===================================================================== */
 
-const VERSION = '1.11.1';
+const VERSION = '1.12.0';
 const LS = 'modScore.v1';
 const CWC = 'CWC Safety Team Qualifications';
 const BRG = 'BRG Standards';
@@ -1264,7 +1264,22 @@ document.addEventListener('click', async e => {
     }
     case 'addHand': { const into = sess || sessById($('#sheet').dataset.s || parts()[1]); const p = readHand(); if (p && into) { addShooters(into, [p]); closeModal(); render(); toast('Added ' + p.name); } break; }
     case 'editShooter': editShooterModal(sess, sh); break;
-    case 'saveShooter': { const n = $('#eName').value.trim(); if (!n) { toast('Name can’t be blank'); break; } sh.name = n; sh.email = $('#eEmail').value.trim(); save(); closeModal(); render(); break; }
+    case 'saveShooter': {
+      const n = $('#eName').value.trim(), em = $('#eEmail').value.trim();
+      if (!n) { toast('Name can’t be blank'); break; }
+      const oldName = sh.name.toLowerCase(), oldEmail = (sh.email || '').toLowerCase();
+      // The same person in other qualifications on the same day (e.g. the other run).
+      const twins = em.toLowerCase() === oldEmail && n === sh.name ? [] : S.sessions.filter(o => o !== sess && o.date === sess.date)
+        .flatMap(o => o.shooters.filter(x => x.name.toLowerCase() === oldName && (x.email || '').toLowerCase() === oldEmail));
+      sh.name = n; sh.email = em;
+      let also = 0;
+      if (twins.length && confirm(`${n} is also in ${plural(twins.length, 'other qualification')} today. Update ${twins.length > 1 ? 'those' : 'that one'} too?`)) {
+        twins.forEach(x => { x.name = n; x.email = em; }); also = twins.length;
+      }
+      save(); closeModal(); render();
+      toast(also ? `Updated here and in ${plural(also, 'other run')} — tap Sync to send` : (pendingIn(sess).includes(sh) ? 'Saved — tap Sync to send' : 'Saved'));
+      break;
+    }
     case 'listEdit': listEdit = listEdit === sess.id ? null : sess.id; keepScroll(render); break;
     case 'shMove': {
       const i = sess.shooters.indexOf(sh), j = i + Number(b.dataset.d);
